@@ -12,6 +12,14 @@ from plotly.subplots import make_subplots
 import sys
 import os
 
+# Geocoding imports
+try:
+    from geopy.geocoders import Nominatim
+    from geopy.exc import GeocoderTimedOut, GeocoderServiceError
+    GEOCODING_AVAILABLE = True
+except ImportError:
+    GEOCODING_AVAILABLE = False
+
 # Add src directory to path
 sys.path.append(os.path.join(os.path.dirname(__file__), '..', 'src'))
 
@@ -86,6 +94,59 @@ def safe_format_duration(minutes):
             return f"{hours:.1f} hr"
     except:
         return f"{minutes} min"
+
+# Geocoding utility functions
+@st.cache_data
+def get_address_from_coords(lat, lon, timeout_seconds=5):
+    """Convert latitude/longitude to street address using reverse geocoding"""
+    if not GEOCODING_AVAILABLE:
+        return f"Lat: {lat:.4f}, Lon: {lon:.4f}"
+    
+    try:
+        # Initialize geocoder (using Nominatim which is free)
+        geolocator = Nominatim(user_agent="nyc_taxi_app")
+        
+        # Get address from coordinates
+        location = geolocator.reverse(f"{lat}, {lon}", timeout=timeout_seconds)
+        
+        if location and location.address:
+            # Extract meaningful parts of the address
+            address_parts = location.address.split(', ')
+            
+            # Try to get street name and area for NYC addresses
+            if len(address_parts) >= 2:
+                street_info = address_parts[0]  # Usually street number and name
+                area_info = address_parts[1] if len(address_parts) > 1 else ""
+                
+                # For NYC, try to format nicely
+                if any(borough in location.address.upper() for borough in ['MANHATTAN', 'BROOKLYN', 'QUEENS', 'BRONX', 'STATEN ISLAND']):
+                    return f"{street_info}, {area_info}"
+                else:
+                    return street_info
+            else:
+                return address_parts[0]
+        else:
+            return f"Near {lat:.4f}, {lon:.4f}"
+            
+    except (GeocoderTimedOut, GeocoderServiceError):
+        return f"Lat: {lat:.4f}, Lon: {lon:.4f} (Geocoding timeout)"
+    except Exception as e:
+        return f"Lat: {lat:.4f}, Lon: {lon:.4f}"
+
+def get_nyc_landmark_suggestions():
+    """Get some popular NYC locations for quick selection"""
+    return {
+        "Times Square": (40.7580, -73.9855),
+        "Central Park": (40.7829, -73.9654),
+        "Brooklyn Bridge": (40.7061, -73.9969),
+        "JFK Airport": (40.6413, -73.7781),
+        "LaGuardia Airport": (40.7769, -73.8740),
+        "Empire State Building": (40.7484, -73.9857),
+        "One World Trade Center": (40.7127, -74.0134),
+        "Yankee Stadium": (40.8296, -73.9262),
+        "Coney Island": (40.5755, -73.9707),
+        "Wall Street": (40.7074, -74.0113)
+    }
 
 # Mock data loading function for demo
 @st.cache_data
@@ -484,26 +545,94 @@ def main():
         
         with col1:
             st.subheader("Trip Details")
-            trip_distance = st.number_input("Trip Distance (miles)", 0.1, 50.0, 5.0)
             passenger_count = st.selectbox("Passenger Count", [1, 2, 3, 4, 5, 6])
             pickup_hour = st.slider("Pickup Hour", 0, 23, 12)
+            payment_type = st.selectbox("Payment Type", [1, 2, 3], format_func=lambda x: ['Credit Card', 'Cash', 'Other'][x-1])
         
         with col2:
-            st.subheader("Location")
-            pickup_lat = st.number_input("Pickup Latitude", 40.4, 41.0, 40.7589)
-            pickup_lon = st.number_input("Pickup Longitude", -74.3, -73.7, -73.9851)
-            dropoff_lat = st.number_input("Dropoff Latitude", 40.4, 41.0, 40.7589)
-            dropoff_lon = st.number_input("Dropoff Longitude", -74.3, -73.7, -73.9851)
+            st.subheader("📍 Pickup Location")
+            
+            # NYC Landmark selection for pickup
+            landmarks = get_nyc_landmark_suggestions()
+            landmark_names = ["Custom Location"] + list(landmarks.keys())
+            
+            pickup_landmark = st.selectbox("Quick Select Pickup Location", landmark_names, key="pickup_landmark")
+            
+            if pickup_landmark != "Custom Location":
+                pickup_lat, pickup_lon = landmarks[pickup_landmark]
+                st.info(f"📍 Selected: {pickup_landmark}")
+            else:
+                pickup_lat = st.number_input("Pickup Latitude", 40.4, 41.0, 40.7589, key="pickup_lat")
+                pickup_lon = st.number_input("Pickup Longitude", -74.3, -73.7, -73.9851, key="pickup_lon")
+            
+            # Show address for pickup location
+            if st.button("🔍 Get Pickup Address", key="get_pickup_addr"):
+                with st.spinner("Getting address..."):
+                    pickup_address = get_address_from_coords(pickup_lat, pickup_lon)
+                    st.success(f"**Pickup:** {pickup_address}")
         
         with col3:
-            st.subheader("Additional Info")
-            payment_type = st.selectbox("Payment Type", [1, 2, 3], format_func=lambda x: ['Credit Card', 'Cash', 'Other'][x-1])
+            st.subheader("📍 Dropoff Location")
+            
+            # NYC Landmark selection for dropoff
+            dropoff_landmark = st.selectbox("Quick Select Dropoff Location", landmark_names, key="dropoff_landmark")
+            
+            if dropoff_landmark != "Custom Location":
+                dropoff_lat, dropoff_lon = landmarks[dropoff_landmark]
+                st.info(f"📍 Selected: {dropoff_landmark}")
+            else:
+                dropoff_lat = st.number_input("Dropoff Latitude", 40.4, 41.0, 40.7589, key="dropoff_lat")
+                dropoff_lon = st.number_input("Dropoff Longitude", -74.3, -73.7, -73.9851, key="dropoff_lon")
+            
+            # Show address for dropoff location
+            if st.button("🔍 Get Dropoff Address", key="get_dropoff_addr"):
+                with st.spinner("Getting address..."):
+                    dropoff_address = get_address_from_coords(dropoff_lat, dropoff_lon)
+                    st.success(f"**Dropoff:** {dropoff_address}")
+        
+        # Trip scheduling
+        st.subheader("📅 Trip Scheduling")
+        col1, col2 = st.columns(2)
+        
+        with col1:
             day_of_week = st.selectbox("Day of Week", list(range(7)), 
-                                     format_func=lambda x: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'][x])
-            is_weekend = st.checkbox("Weekend Trip")
+                                     format_func=lambda x: ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'][x])
+        
+        with col2:
+            # Automatically determine if it's weekend based on day selection
+            is_weekend = day_of_week >= 5  # Saturday (5) and Sunday (6) are weekends
+            weekend_status = "🌴 Weekend" if is_weekend else "💼 Weekday"
+            st.info(f"Trip Type: {weekend_status}")
         
         # Prediction button
         if st.button("🎯 Predict Fare", type="primary"):
+            # Always calculate trip distance from coordinates
+            from math import radians, cos, sin, asin, sqrt
+            
+            def haversine_distance(lat1, lon1, lat2, lon2):
+                """Calculate the great circle distance between two points on earth (in miles)"""
+                # Convert decimal degrees to radians
+                lat1, lon1, lat2, lon2 = map(radians, [lat1, lon1, lat2, lon2])
+                
+                # Haversine formula
+                dlat = lat2 - lat1
+                dlon = lon2 - lon1
+                a = sin(dlat/2)**2 + cos(lat1) * cos(lat2) * sin(dlon/2)**2
+                c = 2 * asin(sqrt(a))
+                r = 3956  # Radius of earth in miles
+                return c * r
+            
+            # Calculate distance between pickup and dropoff
+            trip_distance = haversine_distance(pickup_lat, pickup_lon, dropoff_lat, dropoff_lon)
+            
+            # Ensure minimum distance for fare calculation
+            if trip_distance < 0.1:
+                trip_distance = 0.1  # Minimum distance for very short trips
+                st.warning("⚠️ Very short trip detected. Using minimum distance for calculation.")
+            
+            # Automatically determine weekend status
+            is_weekend = day_of_week >= 5  # Saturday (5) and Sunday (6)
+            
             # Simple fare calculation model
             base_fare = 2.50
             distance_rate = 2.50
@@ -512,18 +641,46 @@ def main():
             # Time-based pricing
             if pickup_hour in [7, 8, 17, 18, 19]:  # Rush hours
                 time_multiplier = 1.3
+                pricing_note = "🚦 Rush hour pricing applied"
             elif pickup_hour in [22, 23, 0, 1, 2, 3, 4, 5]:  # Late night
                 time_multiplier = 1.2
+                pricing_note = "🌙 Late night pricing applied"
+            else:
+                pricing_note = "⏰ Standard pricing"
             
             # Weekend pricing
             if is_weekend:
                 time_multiplier *= 1.1
+                pricing_note += " + 🌴 Weekend surcharge"
             
             # Calculate fare
             predicted_fare = base_fare + (trip_distance * distance_rate * time_multiplier)
             predicted_fare += passenger_count * 0.50  # Passenger surcharge
             
-            st.success(f"🎉 Predicted Fare: {safe_format_currency(predicted_fare)}")
+            # Display trip summary with addresses
+            st.markdown("### 🧾 Trip Summary")
+            
+            col1, col2 = st.columns(2)
+            
+            with col1:
+                st.markdown("**📍 Trip Route:**")
+                pickup_addr = get_address_from_coords(pickup_lat, pickup_lon)
+                dropoff_addr = get_address_from_coords(dropoff_lat, dropoff_lon)
+                st.write(f"**From:** {pickup_addr}")
+                st.write(f"**To:** {dropoff_addr}")
+                st.write(f"**Distance:** {trip_distance:.2f} miles")
+            
+            with col2:
+                st.markdown("**🕐 Trip Details:**")
+                st.write(f"**Time:** {pickup_hour:02d}:00")
+                day_names = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday']
+                st.write(f"**Day:** {day_names[day_of_week]} ({'🌴 Weekend' if is_weekend else '💼 Weekday'})")
+                st.write(f"**Passengers:** {passenger_count}")
+                st.write(f"**Payment:** {['Credit Card', 'Cash', 'Other'][payment_type-1]}")
+            
+            # Main fare display
+            st.success(f"🎉 **Predicted Fare: {safe_format_currency(predicted_fare)}**")
+            st.info(f"💡 {pricing_note}")
             
             # Additional predictions
             col1, col2, col3 = st.columns(3)
